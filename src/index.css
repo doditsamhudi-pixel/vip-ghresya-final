@@ -1,0 +1,195 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-graffiti: "Rubik Spray Paint", "Plus Jakarta Sans", sans-serif;
+}
+
+@layer base {
+  html, body, #root {
+    width: 100%;
+    min-height: 100dvh;
+    margin: 0;
+    padding: 0;
+    background-color: #0B0E11;
+    color: #F4F5F6;
+    color-scheme: dark;
+    font-family: var(--font-sans);
+    overflow-x: hidden;
+    touch-action: manipulation;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.graffiti-title {
+  font-family: var(--font-graffiti);
+  color: #10B981;
+  letter-spacing: 0.04em;
+  -webkit-text-stroke: 1.5px #040608;
+  text-shadow:
+    -2px -2px 0 #040608,
+    2px -2px 0 #040608,
+    -2px 2px 0 #040608,
+    2px 2px 0 #040608,
+    0 0 18px rgba(16, 185, 129, 0.55),
+    0 4px 12px rgba(0, 0, 0, 0.9);
+}
+
+.graffiti-header {
+  font-family: var(--font-graffiti);
+  color: #10B981;
+  letter-spacing: 0.03em;
+  -webkit-text-stroke: 1px #040608;
+  text-shadow:
+    -1px -1px 0 #040608,
+    1px -1px 0 #040608,
+    -1px 1px 0 #040608,
+    1px 1px 0 #040608,
+    0 0 12px rgba(16, 185, 129, 0.45);
+}
+
+@keyframes stadiumZoom {
+  0% {
+    transform: scale(1);
+  }
+  100% {
+    transform: scale(1.08);
+  }
+}
+
+@keyframes mistDrift {
+  0% {
+    transform: translateX(-8%) translateY(0);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translateX(6%) translateY(-2%);
+    opacity: 0.55;
+  }
+  100% {
+    transform: translateX(-8%) translateY(0);
+    opacity: 0.35;
+  }
+}
+
+@keyframes barcaEntrance {
+  0% {
+    transform: scale(0.25);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  75% {
+    transform: scale(0.98) translate(-3px, 2px);
+  }
+  82% {
+    transform: scale(1.02) translate(3px, -2px);
+  }
+  90% {
+    transform: scale(0.99) translate(-2px, 1px);
+  }
+  100% {
+    transform: scale(1) translate(0, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes auraSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes auraSpinReverse {
+  0% {
+    transform: rotate(360deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes playerBreathe {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(-1.2deg);
+  }
+}
+
+@keyframes ballSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-stadium-zoom {
+  animation: stadiumZoom 4.2s ease-out forwards;
+}
+
+.animate-mist-drift {
+  animation: mistDrift 10s ease-in-out infinite;
+}
+
+.animate-barca-entrance {
+  animation: barcaEntrance 1.05s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-aura-spin {
+  animation: auraSpin 8s linear infinite;
+}
+
+.animate-aura-spin-rev {
+  animation: auraSpinReverse 12s linear infinite;
+}
+
+.animate-player-breathe {
+  animation: playerBreathe 2.8s ease-in-out infinite;
+}
+
+.animate-ball-spin {
+  animation: ballSpin 3.2s linear infinite;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: #07090C;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1E2631;
+  border-radius: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
