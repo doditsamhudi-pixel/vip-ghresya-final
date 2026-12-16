@@ -1,0 +1,8 @@
+{
+  "name": "VIP GHRESYA",
+  "description": "Aplikasi mobile-first prediksi, analisis statistik 5 laga terakhir, live score, dan radar BOJAL sepak bola.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
