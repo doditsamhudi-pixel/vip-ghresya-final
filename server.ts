@@ -1,4 +1,4 @@
-import { initBlobPersistence } from './blobSync.js';
+import { initBlobPersistence, syncAllToBlob } from './blobSync';
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
