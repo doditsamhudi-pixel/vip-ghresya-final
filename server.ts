@@ -1,3 +1,4 @@
+import { initBlobPersistence } from './blobSync.js';
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
@@ -4391,12 +4392,15 @@ async function startServer() {
       } else {
         res.status(404).send('Build output tidak ditemukan.');
       }
+  if (!process.env.VERCEL) {
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`VIP GHRESYA server running on http://0.0.0.0:${PORT}`);
     });
   }
-
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`VIP GHRESYA server running on http://0.0.0.0:${PORT}`);
-  });
+  return app;
 }
 
-startServer();
+await initBlobPersistence();
+const app = await startServer();
+export default app;
+          
