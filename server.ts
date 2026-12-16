@@ -84,8 +84,8 @@ function saveVipStore(records: VipCodeRecord[]): void {
   } catch {
     // Ignore write failure in read-only fallback environments
   }
+  void syncAllToBlob();
 }
-
 const vipCodesStore: VipCodeRecord[] = loadVipStore();
 
 function loadPersistedAdminPinHash(): string | null {
@@ -225,7 +225,9 @@ function saveJsonFile(filePath: string, value: unknown): void {
   } catch {
     // Ignore write failure in read-only fallback environments
   }
+  void syncAllToBlob();
 }
+
 
 let ownerLockState: OwnerLockRecord = loadJsonFile<OwnerLockRecord>(OWNER_LOCK_PATH, {
   ownerDeviceId: null,
