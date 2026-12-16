@@ -18,7 +18,7 @@ const OPENLIGADB_BASE = 'https://api.openligadb.de';
 // ============================================================================
 // 1. KEAMANAN VIP, DEVICE LOCK, OWNER LOCK & ADMIN RAHASIA (SERVER-SIDE)
 // ============================================================================
-const DATA_DIR = path.resolve(__dirname, 'data');
+const DATA_DIR = process.env.VERCEL ? '/tmp/vip-data' : path.resolve(__dirname, 'data');
 const VIP_STORE_PATH = path.resolve(DATA_DIR, 'vip-codes.json');
 const ADMIN_PIN_PATH = path.resolve(DATA_DIR, 'admin-pin.json');
 const OWNER_LOCK_PATH = path.resolve(DATA_DIR, 'owner-lock.json');
