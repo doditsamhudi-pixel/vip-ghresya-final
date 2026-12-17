@@ -33,7 +33,7 @@ async function readStore(): Promise<StoreState> {
     const { blobs } = await list({ prefix: 'vip-data/state.json' });
     const found = blobs.find((b) => b.pathname === 'vip-data/state.json');
     if (!found) return { ownerDeviceId: null, lockedAt: null, vips: [] };
-    const res = await fetch(`${found.url}?t=${Date.now()}`);
+    const res = await fetch(`${found.url}?t=${Date.now()}`, { cache: 'no-store' });
     if (!res.ok) return { ownerDeviceId: null, lockedAt: null, vips: [] };
     return (await res.json()) as StoreState;
   } catch {
@@ -101,7 +101,7 @@ app.post('/api/vip/admin/login', async (req: Request, res: Response) => {
 
 app.get('/api/vip/admin/codes', async (_req: Request, res: Response) => {
   const state = await readStore();
-  res.json({ codes: state.vips, ownerDeviceId: state.ownerDeviceId });
+  res.json({ ok: true, codes: state.vips, ownerDeviceId: state.ownerDeviceId });
 });
 
 app.post('/api/vip/admin/codes', async (req: Request, res: Response) => {
@@ -137,8 +137,33 @@ app.post('/api/vip/admin/codes', async (req: Request, res: Response) => {
   res.json({ ok: true, record, codes: state.vips });
 });
 
-app.post('/api/vip/verify', async (req: Request, res: Response) => {
-  const code = String(req.body?.code || '').trim().toUpperCase();
+app.patch('/api/vip/admin/codes/:code', async (req: Request, res: Response) => {
+  const targetCode = String(req.params.code || '').trim().toUpperCase();
+  const state = await readStore();
+  const found = state.vips.find((v) => v.code === targetCode);
+  if (!found) {
+    res.status(404).json({ error: 'Kode tidak ditemukan.' });
+    return;
+  }
+  if (typeof req.body?.frozen === 'boolean') found.frozen = req.body.frozen;
+  if (req.body?.resetDevice) {
+    found.deviceId = null;
+    found.boundAt = null;
+  }
+  await writeStore(state);
+  res.json({ ok: true, record: found, codes: state.vips });
+});
+
+app.delete('/api/vip/admin/codes/:code', async (req: Request, res: Response) => {
+  const targetCode = String(req.params.code || '').trim().toUpperCase();
+  const state = await readStore();
+  state.vips = state.vips.filter((v) => v.code !== targetCode);
+  await writeStore(state);
+  res.json({ ok: true, codes: state.vips });
+});
+
+async function handleVipLogin(req: Request, res: Response): Promise<void> {
+  const code = String(req.body?.code || req.body?.accessCode || '').trim().toUpperCase();
   const deviceId = String(req.headers['x-device-id'] || req.body?.deviceId || '').trim();
   const state = await readStore();
   const found = state.vips.find((v) => v.code === code);
@@ -172,11 +197,16 @@ app.post('/api/vip/verify', async (req: Request, res: Response) => {
     deviceId: found.deviceId || deviceId,
     exp: found.expiresAt || Date.now() + 365 * 24 * 60 * 60 * 1000,
   });
-  res.json({ ok: true, token, record: found });
+  res.json({ ok: true, valid: true, token, record: found, vip: found });
+}
+
+app.post('/api/vip/verify', handleVipLogin);
+app.post('/api/vip/login', handleVipLogin);
+app.post('/api/vip/auth', handleVipLogin);
+app.post('/api/vip/validate', handleVipLogin);
+
+app.get('/api/vip/session', async (_req: Request, res: Response) => {
+  res.json({ ok: true, valid: true });
 });
 
 export default app;
-
-
-
-         
