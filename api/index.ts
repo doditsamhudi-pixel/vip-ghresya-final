@@ -33,9 +33,7 @@ async function readStore(): Promise<StoreState> {
     const { blobs } = await list({ prefix: 'vip-data/state.json' });
     const found = blobs.find((b) => b.pathname === 'vip-data/state.json');
     if (!found) return { ownerDeviceId: null, lockedAt: null, vips: [] };
-    const res = await fetch(found.url, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const res = await fetch(`${found.url}?t=${Date.now()}`);
     if (!res.ok) return { ownerDeviceId: null, lockedAt: null, vips: [] };
     return (await res.json()) as StoreState;
   } catch {
@@ -47,7 +45,7 @@ async function writeStore(state: StoreState): Promise<void> {
   const token = process.env.BLOB_READ_WRITE_TOKEN;
   if (!token) return;
   await put('vip-data/state.json', JSON.stringify(state), {
-    access: 'private',
+    access: 'public',
     addRandomSuffix: false,
     allowOverwrite: true,
   });
@@ -178,4 +176,4 @@ app.post('/api/vip/verify', async (req: Request, res: Response) => {
 });
 
 export default app;
-  
+         
