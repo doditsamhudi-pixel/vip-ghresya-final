@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import stadiumHeroImg from '../assets/images/stadium_night_hero_1797355245930.jpg';
 import { BARCA_CREST_URL, TOP_5_EUROPE_GIANTS } from '../utils/clubMedia';
+import { barcaAnthem } from '../utils/stadiumBgm';
 import { ClubCrest } from './ClubCrest';
 
 interface SplashScreenProps {
@@ -12,6 +13,7 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
+    barcaAnthem.start();
     const start = performance.now();
     const durationMs = 3600;
     let raf = 0;
@@ -31,7 +33,6 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
     return () => cancelAnimationFrame(raf);
   }, [onComplete]);
 
-  // Canvas animasi rumput bergoyang tertiup angin & partikel cahaya stadion
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -68,7 +69,6 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
       const h = canvas.height;
       ctx.clearRect(0, 0, w, h);
 
-      // Lapisan rumput di bagian bawah layar
       const baseY = h;
       for (const b of blades) {
         const x = b.xFrac * w;
@@ -83,7 +83,6 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
         ctx.fill();
       }
 
-      // Percikan partikel cahaya / helai rumput halus
       for (const m of motes) {
         m.x += m.vx;
         m.y += m.vy;
@@ -107,33 +106,32 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
   }, []);
 
   return (
-    <div className="fixed inset-0 z-50 w-screen h-dvh overflow-hidden bg-[#05070A] select-none flex flex-col justify-between">
-      {/* Layer 1: Latar Stadion Malam & Slow Cinematic Zoom-In 1.0 -> 1.08 */}
+    <div
+      onPointerDown={() => barcaAnthem.start()}
+      className="fixed inset-0 z-50 w-screen h-dvh overflow-hidden bg-[#05070A] select-none flex flex-col justify-between"
+    >
       <img
         src={stadiumHeroImg}
-        alt="Stadion Malam"
+        alt="Stadion Camp Nou Malam"
         className="absolute inset-0 w-full h-full object-cover opacity-55 animate-stadium-zoom"
       />
       <div className="absolute inset-0 bg-gradient-to-b from-[#040608]/85 via-[#070B10]/55 to-[#040608]/95" />
 
-      {/* Layer 2: Kabut Stadion Bergerak & Sorot Lampu */}
       <div
         aria-hidden="true"
         className="absolute inset-0 pointer-events-none animate-mist-drift"
         style={{
           background:
-            'radial-gradient(ellipse 65% 32% at 25% 24%, rgba(255,255,255,0.16), transparent 70%), radial-gradient(ellipse 65% 30% at 75% 22%, rgba(16,185,129,0.15), transparent 70%)',
+            'radial-gradient(ellipse 65% 32% at 25% 24%, rgba(0,77,152,0.22), transparent 70%), radial-gradient(ellipse 65% 30% at 75% 22%, rgba(165,0,68,0.20), transparent 70%)',
         }}
       />
 
-      {/* Layer 3: Canvas Rumput Bergoyang & Partikel Cahaya */}
       <canvas
         ref={canvasRef}
         aria-hidden="true"
         className="absolute inset-0 w-full h-full pointer-events-none"
       />
 
-      {/* Layer 4: Siluet Atletik Pemain Bola Rim-Lighted + Bola Berputar */}
       <div
         aria-hidden="true"
         className="absolute bottom-14 right-3 sm:right-12 pointer-events-none opacity-45 sm:opacity-60"
@@ -147,7 +145,6 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
                 <stop offset="100%" stopColor="#05080C" stopOpacity="1" />
               </linearGradient>
             </defs>
-            {/* Siluet pemain ancang-ancang menendang */}
             <circle cx="88" cy="36" r="14" fill="url(#rimGrad)" stroke="#34D399" strokeWidth="1.2" />
             <path
               d="M78 52 L106 54 L126 78 L116 86 L102 68 L98 112 L124 146 L112 154 L88 124 L68 158 L54 152 L74 108 L70 72 L46 86 L40 76 Z"
@@ -165,21 +162,18 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
         </div>
       </div>
 
-      {/* Center Stage (FC Mobile + Lobby Aura Rings) */}
-      <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 text-center">
-        <div className="relative flex items-center justify-center">
-          {/* Cincin Aura Berputar Blaugrana & Hijau Stadion */}
+      {/* Center Stage: Logo FC Barcelona Dinaikkan + Jarak 4 Klub Rata */}
+      <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-5 text-center">
+        <div className="relative h-44 w-44 sm:h-52 sm:w-52 -mt-6 mb-4 flex items-center justify-center">
           <div
             aria-hidden="true"
-            className="absolute h-44 w-44 sm:h-52 sm:w-52 rounded-full border-2 border-dashed border-[#10B981]/55 animate-aura-spin"
+            className="absolute inset-0 rounded-full border-2 border-dashed border-[#10B981]/55 animate-aura-spin"
           />
           <div
             aria-hidden="true"
-            className="absolute h-36 w-36 sm:h-44 sm:w-44 rounded-full border-2 border-[#A50044]/60 border-t-[#004D98] border-r-[#10B981] animate-aura-spin-rev shadow-[0_0_45px_rgba(0,77,152,0.45)]"
+            className="absolute inset-4 rounded-full border-2 border-[#A50044]/60 border-t-[#004D98] border-r-[#10B981] animate-aura-spin-rev shadow-[0_0_45px_rgba(0,77,152,0.45)]"
           />
-
-          {/* Logo Utama FC Barcelona Zoom-In + Micro Camera Shake */}
-          <div className="animate-barca-entrance">
+          <div className="relative z-10 animate-barca-entrance">
             <ClubCrest
               name="FC Barcelona"
               logo={BARCA_CREST_URL}
@@ -189,20 +183,20 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
           </div>
         </div>
 
-        {/* Tipografi Urban Street Graffiti VIP GHRESYA */}
-        <h1 className="mt-7 graffiti-title text-4xl sm:text-5xl md:text-6xl leading-none tracking-wide">
+        <h1 className="graffiti-title text-4xl sm:text-5xl md:text-6xl leading-none tracking-wide">
           VIP GHRESYA
         </h1>
-        <p className="mt-2 font-mono text-[11px] sm:text-xs uppercase tracking-[0.26em] text-[#D1D5DB]/85">
+        <p className="mt-2.5 font-mono text-[11px] sm:text-xs uppercase tracking-[0.24em] text-[#D1D5DB]/85">
           Live Radar · Analisis 1xBet · Auto Bill
         </p>
 
-        {/* Barisan 4 Logo Tim Raksasa Perwakilan 5 Liga Top Eropa */}
-        <div className="mt-6 flex items-center justify-center gap-4 sm:gap-6">
+        <div className="mt-7 w-full max-w-sm mx-auto grid grid-cols-4 items-start justify-items-center gap-2 px-1">
           {TOP_5_EUROPE_GIANTS.map((club) => (
-            <div key={club.name} className="flex flex-col items-center gap-1">
-              <ClubCrest name={club.name} logo={club.logo} size="md" />
-              <span className="font-mono text-[9px] text-[#9CA3AF] uppercase tracking-wider">
+            <div key={club.name} className="flex flex-col items-center justify-center gap-1.5 w-full">
+              <div className="h-11 flex items-center justify-center">
+                <ClubCrest name={club.name} logo={club.logo} size="md" />
+              </div>
+              <span className="font-mono text-[9px] leading-tight text-[#9CA3AF] uppercase tracking-wider text-center">
                 {club.name}
               </span>
             </div>
@@ -214,7 +208,7 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
       <div className="relative z-10 w-full px-6 sm:px-12 pb-8 pt-2">
         <div className="mx-auto max-w-md space-y-2">
           <div className="flex items-center justify-between text-xs font-mono">
-            <span className="text-[#9CA3AF]">Memuat Arena Stadion &amp; Feed Real-Time</span>
+            <span className="text-[#9CA3AF]">Memuat Arena Camp Nou &amp; Feed Real-Time</span>
             <span className="font-bold text-[#10B981] tabular-nums">{progress}%</span>
           </div>
           <div className="h-2 w-full rounded-full bg-[#0D131A] border border-[#1E2631] overflow-hidden">
