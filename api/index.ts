@@ -1,6 +1,13 @@
 import { list, put } from '@vercel/blob';
 import crypto from 'crypto';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import {
+  apifQuotaState,
+  getApiKeyPoolSnapshot,
+  registerMatchRoutes,
+  syncApifKeysFromBlob,
+  verifyAndSyncApifSlot,
+} from '../server.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -25,6 +32,7 @@ interface StoreState {
   ownerDeviceId: string | null;
   lockedAt: number | null;
   vips: VipRecord[];
+  apifKeys: string[];
   bojalMaxMinute: number;
   bojalHtMaxMinute: number;
 }
@@ -33,6 +41,7 @@ const DEFAULT_STATE: StoreState = {
   ownerDeviceId: null,
   lockedAt: null,
   vips: [],
+  apifKeys: [],
   bojalMaxMinute: 78,
   bojalHtMaxMinute: 35,
 };
@@ -44,13 +53,20 @@ async function readStore(): Promise<StoreState> {
     const { blobs } = await list({ prefix: 'vip-data/state.json' });
     const found = blobs.find((b) => b.pathname === 'vip-data/state.json');
     if (!found) return { ...DEFAULT_STATE };
-    const res = await fetch(`${found.url}?t=${Date.now()}`, { cache: 'no-store' });
+    const res = await fetch(`${found.url}?t=${Date.now()}&r=${crypto.randomInt(100000, 999999)}`, {
+      cache: 'no-store',
+    });
     if (!res.ok) return { ...DEFAULT_STATE };
     const data = (await res.json()) as Partial<StoreState>;
+    const apifKeys = Array.isArray(data.apifKeys)
+      ? Array.from(new Set(data.apifKeys.map((k) => String(k).trim()).filter(Boolean)))
+      : [];
+    syncApifKeysFromBlob(apifKeys);
     return {
       ownerDeviceId: data.ownerDeviceId ?? null,
       lockedAt: data.lockedAt ?? null,
       vips: Array.isArray(data.vips) ? data.vips : [],
+      apifKeys,
       bojalMaxMinute: typeof data.bojalMaxMinute === 'number' ? data.bojalMaxMinute : 78,
       bojalHtMaxMinute: typeof data.bojalHtMaxMinute === 'number' ? data.bojalHtMaxMinute : 35,
     };
@@ -66,6 +82,7 @@ async function writeStore(state: StoreState): Promise<void> {
     access: 'public',
     addRandomSuffix: false,
     allowOverwrite: true,
+    cacheControlMaxAge: 0,
   });
 }
 
@@ -90,6 +107,36 @@ function verifyToken(token: string): Record<string, unknown> | null {
   }
 }
 
+async function requireAdminAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const payload = verifyToken(token);
+
+  if (!payload || payload.role !== 'admin') {
+    res.status(401).json({ error: 'Sesi Owner tidak valid atau telah berakhir.' });
+    return;
+  }
+
+  const reqDeviceId =
+    typeof req.headers['x-device-id'] === 'string' ? req.headers['x-device-id'].trim() : '';
+  const state = await readStore();
+
+  if (state.ownerDeviceId) {
+    if (
+      payload.deviceId !== state.ownerDeviceId ||
+      (reqDeviceId && reqDeviceId !== state.ownerDeviceId)
+    ) {
+      res.status(403).json({
+        error: `Akses ditolak: Owner Command Center terkunci pada perangkat ${state.ownerDeviceId}.`,
+      });
+      return;
+    }
+  }
+
+  (req as Request & { storeState?: StoreState }).storeState = state;
+  next();
+}
+
 function computeExpiration(
   durationType: string,
   customDays?: number,
@@ -109,6 +156,13 @@ function computeExpiration(
   const totalMs = ((Number(customDays) || 0) * 24 + (Number(customHours) || 0)) * 3600 * 1000;
   return totalMs > 0 ? fromMs + totalMs : fromMs + 24 * 3600 * 1000;
 }
+
+app.use('/api/espn', async (_req: Request, _res: Response, next: NextFunction) => {
+  if (apifQuotaState.slots.length === 0) {
+    await readStore();
+  }
+  next();
+});
 
 app.post('/api/vip/verify', async (req: Request, res: Response) => {
   const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
@@ -207,6 +261,7 @@ app.get('/api/vip/session', async (req: Request, res: Response) => {
     },
   });
 });
+
 app.get('/api/system/config', async (_req: Request, res: Response) => {
   const state = await readStore();
   res.json({
@@ -214,15 +269,14 @@ app.get('/api/system/config', async (_req: Request, res: Response) => {
     bojalHtMaxMinute: state.bojalHtMaxMinute,
   });
 });
-
 app.post('/api/vip/admin/login', async (req: Request, res: Response) => {
   const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
   const deviceId =
     typeof req.body?.deviceId === 'string'
       ? req.body.deviceId.trim()
       : typeof req.headers['x-device-id'] === 'string'
-      ? req.headers['x-device-id'].trim()
-      : '';
+        ? req.headers['x-device-id'].trim()
+        : '';
 
   if (!MASTER_PINS.includes(pin)) {
     res.status(401).json({ error: 'Master PIN Admin salah.' });
@@ -276,22 +330,22 @@ app.get('/api/vip/admin/owner-lock', async (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/vip/admin/reset-owner-device', async (_req: Request, res: Response) => {
-  const state = await readStore();
+app.post('/api/vip/admin/reset-owner-device', requireAdminAuth, async (req: Request, res: Response) => {
+  const state = (req as Request & { storeState: StoreState }).storeState;
   state.ownerDeviceId = null;
   state.lockedAt = null;
   await writeStore(state);
   res.json({ ok: true });
 });
 
-app.get('/api/vip/admin/codes', async (_req: Request, res: Response) => {
-  const state = await readStore();
+app.get('/api/vip/admin/codes', requireAdminAuth, async (req: Request, res: Response) => {
+  const state = (req as Request & { storeState: StoreState }).storeState;
   const sorted = [...state.vips].sort((a, b) => b.createdAt - a.createdAt);
   res.json({ codes: sorted });
 });
 
-app.post('/api/vip/admin/codes', async (req: Request, res: Response) => {
-  const state = await readStore();
+app.post('/api/vip/admin/codes', requireAdminAuth, async (req: Request, res: Response) => {
+  const state = (req as Request & { storeState: StoreState }).storeState;
   const rawManualCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
   const code =
     rawManualCode ||
@@ -327,12 +381,13 @@ app.post('/api/vip/admin/codes', async (req: Request, res: Response) => {
 
   state.vips.push(record);
   await writeStore(state);
-  res.status(201).json({ record });
+  const sorted = [...state.vips].sort((a, b) => b.createdAt - a.createdAt);
+  res.status(201).json({ record, codes: sorted });
 });
 
-app.patch('/api/vip/admin/codes/:code', async (req: Request, res: Response) => {
+app.patch('/api/vip/admin/codes/:code', requireAdminAuth, async (req: Request, res: Response) => {
   const targetCode = String(req.params.code || '').trim().toUpperCase();
-  const state = await readStore();
+  const state = (req as Request & { storeState: StoreState }).storeState;
   const record = state.vips.find((c) => c.code.toUpperCase() === targetCode);
 
   if (!record) {
@@ -367,12 +422,13 @@ app.patch('/api/vip/admin/codes/:code', async (req: Request, res: Response) => {
   }
 
   await writeStore(state);
-  res.json({ record });
+  const sorted = [...state.vips].sort((a, b) => b.createdAt - a.createdAt);
+  res.json({ record, codes: sorted });
 });
 
-app.delete('/api/vip/admin/codes/:code', async (req: Request, res: Response) => {
+app.delete('/api/vip/admin/codes/:code', requireAdminAuth, async (req: Request, res: Response) => {
   const targetCode = String(req.params.code || '').trim().toUpperCase();
-  const state = await readStore();
+  const state = (req as Request & { storeState: StoreState }).storeState;
   const idx = state.vips.findIndex((c) => c.code.toUpperCase() === targetCode);
   if (idx === -1) {
     res.status(404).json({ error: 'Kode tidak ditemukan.' });
@@ -380,7 +436,93 @@ app.delete('/api/vip/admin/codes/:code', async (req: Request, res: Response) => 
   }
   state.vips.splice(idx, 1);
   await writeStore(state);
-  res.json({ ok: true });
+  const sorted = [...state.vips].sort((a, b) => b.createdAt - a.createdAt);
+  res.json({ ok: true, codes: sorted });
 });
+
+app.get('/api/vip/admin/apif-keys', requireAdminAuth, async (_req: Request, res: Response) => {
+  for (const slot of apifQuotaState.slots) {
+    await verifyAndSyncApifSlot(slot);
+  }
+  res.json(getApiKeyPoolSnapshot());
+});
+
+app.post('/api/vip/admin/apif-keys', requireAdminAuth, async (req: Request, res: Response) => {
+  const state = (req as Request & { storeState: StoreState }).storeState;
+  const rawKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+
+  if (!/^[a-zA-Z0-9_-]{16,80}$/.test(rawKey)) {
+    res.status(400).json({ error: 'Format API-Football Key tidak valid (16–80 karakter alfanumerik).' });
+    return;
+  }
+  if (state.apifKeys.includes(rawKey)) {
+    res.status(409).json({ error: 'API Key tersebut sudah terdaftar di pool.' });
+    return;
+  }
+
+  const tempSlot = { key: rawKey, used: 0, exhausted: false, lastError: null };
+  const check = await verifyAndSyncApifSlot(tempSlot);
+
+  if (check.blocked) {
+    res.status(400).json({ error: `Key ditolak server API-Football (${check.statusText}).` });
+    return;
+  }
+
+  state.apifKeys.push(rawKey);
+  syncApifKeysFromBlob(state.apifKeys);
+  const savedSlot = apifQuotaState.slots.find((s) => s.key === rawKey);
+  if (savedSlot) {
+    savedSlot.used = tempSlot.used;
+    savedSlot.exhausted = tempSlot.exhausted;
+    savedSlot.lastError = tempSlot.lastError;
+  }
+  await writeStore(state);
+  res.status(201).json({ ...getApiKeyPoolSnapshot(), verificationStatus: check.statusText });
+});
+
+app.delete('/api/vip/admin/apif-keys/:index', requireAdminAuth, async (req: Request, res: Response) => {
+  const state = (req as Request & { storeState: StoreState }).storeState;
+  const oneBased = Number(req.params.index);
+  if (!Number.isInteger(oneBased) || oneBased < 1 || oneBased > state.apifKeys.length) {
+    res.status(404).json({ error: 'Slot API Key tidak ditemukan.' });
+    return;
+  }
+  state.apifKeys.splice(oneBased - 1, 1);
+  syncApifKeysFromBlob(state.apifKeys);
+  await writeStore(state);
+  res.json(getApiKeyPoolSnapshot());
+});
+
+app.post('/api/vip/admin/apif-keys/prune-blocked', requireAdminAuth, async (req: Request, res: Response) => {
+  const state = (req as Request & { storeState: StoreState }).storeState;
+  const validKeys: string[] = [];
+  let removedCount = 0;
+
+  for (const key of state.apifKeys) {
+    const slot = apifQuotaState.slots.find((s) => s.key === key) ?? {
+      key,
+      used: 0,
+      exhausted: false,
+      lastError: null,
+    };
+    const check = await verifyAndSyncApifSlot(slot);
+    if (check.blocked) {
+      removedCount++;
+    } else {
+      validKeys.push(key);
+    }
+  }
+
+  state.apifKeys = validKeys;
+  syncApifKeysFromBlob(state.apifKeys);
+  await writeStore(state);
+
+  res.json({
+    removedCount,
+    pool: getApiKeyPoolSnapshot(),
+  });
+});
+
+registerMatchRoutes(app);
 
 export default app;
