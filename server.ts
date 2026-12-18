@@ -609,21 +609,17 @@ const DATA_LAYER_HEALTH = new Map<DataLayerHealthState['id'], DataLayerHealthSta
 // ============================================================================
 // 2B. ROTASI 8+ API-FOOTBALL KEYS (800+ REQ/HARI, RESET 07:00 WIB / 00:00 UTC)
 // ============================================================================
-const DEFAULT_APIF_POOL_KEYS = [
-  'a76d0db02b2513c1f04b91a8c9ef900f',
-];
+const DEFAULT_APIF_POOL_KEYS: string[] = [];
 
 function resolveApiFootballKeys(): string[] {
   const persisted = loadJsonFile<{ keys?: string[] }>(APIF_KEYS_PATH, {});
-  if (Array.isArray(persisted.keys) && persisted.keys.length > 0) {
+  if (Array.isArray(persisted.keys)) {
     return Array.from(new Set(persisted.keys.map((s) => String(s).trim()).filter(Boolean)));
   }
   const fromEnv = process.env.API_FOOTBALL_KEYS
     ? process.env.API_FOOTBALL_KEYS.split(',').map((s) => s.trim()).filter(Boolean)
     : [];
-  const merged = Array.from(new Set([...fromEnv, ...DEFAULT_APIF_POOL_KEYS]));
-  saveJsonFile(APIF_KEYS_PATH, { keys: merged, updatedAt: Date.now() });
-  return merged;
+  return Array.from(new Set(fromEnv));
 }
 
 interface ApifKeySlot {
@@ -784,6 +780,69 @@ function getApiKeyPoolSnapshot() {
     })),
   };
 }
+export function syncApifKeysFromBlob(keys: string[]): void {
+  const clean = Array.from(new Set(keys.map((k) => k.trim()).filter(Boolean)));
+  const existingMap = new Map(apifQuotaState.slots.map((s) => [s.key, s]));
+  apifQuotaState.slots = clean.map((k) => existingMap.get(k) ?? {
+    key: k,
+    used: 0,
+    exhausted: false,
+    lastError: null,
+  });
+  apifQuotaState.cursor = apifQuotaState.slots.length > 0
+    ? apifQuotaState.cursor % apifQuotaState.slots.length
+    : 0;
+}
+
+export async function verifyAndSyncApifSlot(slot: ApifKeySlot): Promise<{
+  ok: boolean;
+  blocked: boolean;
+  statusText: string;
+}> {
+  try {
+    const resp = await fetch(`${API_FOOTBALL_BASE}/status`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(5000),
+      headers: { 'x-apisports-key': slot.key },
+    });
+    const json = (await resp.json()) as {
+      errors?: Record<string, string> | string[];
+      response?: { requests?: { current?: number; limit_day?: number } };
+    };
+    const errText = Array.isArray(json?.errors)
+      ? json.errors.join(' ')
+      : json?.errors && typeof json.errors === 'object'
+        ? Object.values(json.errors).join(' ')
+        : '';
+    if (errText) {
+      slot.exhausted = true;
+      slot.lastError = errText;
+      return { ok: false, blocked: true, statusText: `DIBLOKIR / TIDAK VALID: ${errText}` };
+    }
+    const current = json?.response?.requests?.current;
+    const limitDay = json?.response?.requests?.limit_day ?? 100;
+    if (typeof current === 'number') {
+      slot.used = current;
+      slot.exhausted = current >= limitDay;
+      slot.lastError = slot.exhausted ? `Kuota habis (${current}/${limitDay})` : null;
+      return {
+        ok: !slot.exhausted,
+        blocked: false,
+        statusText: slot.exhausted
+          ? `KUOTA HABIS (${current}/${limitDay})`
+          : `AKTIF (${limitDay - current}/${limitDay} tersisa)`,
+      };
+    }
+    slot.lastError = `HTTP ${resp.status}`;
+    return { ok: false, blocked: resp.status === 401 || resp.status === 403, statusText: `HTTP ${resp.status}` };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Timeout koneksi api-sports.io';
+    slot.lastError = msg;
+    return { ok: false, blocked: false, statusText: msg };
+  }
+}
+
+export { getApiKeyPoolSnapshot, apifQuotaState };
 
 async function fetchApiFootball<T>(endpointPath: string, timeoutMs = 5500): Promise<T | null> {
   ensureApifQuotaFreshDay();
@@ -1673,625 +1732,9 @@ function mapPosition(
 // ============================================================================
 // 4. SERVER EXPRESS SETUP
 // ============================================================================
-async function startServer() {
-  const app = express();
-  const PORT = Number(process.env.PORT || 3000);
 
-  app.set('trust proxy', 1);
-  app.use(express.json());
+export function registerMatchRoutes(app: express.Express): void {
 
-  // --------------------------------------------------------------------------
-  // VIP ACCESS & DEVICE LOCK ENDPOINTS
-  // --------------------------------------------------------------------------
-  app.post('/api/vip/verify', (req, res) => {
-    const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
-    const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId.trim() : '';
-
-    if (!rawCode || !deviceId) {
-      res.status(400).json({ error: 'Kode VIP dan Device ID wajib diisi.' });
-      return;
-    }
-
-    const record = vipCodesStore.find((r) => r.code.toUpperCase() === rawCode);
-    if (!record) {
-      res.status(404).json({ error: 'Kode akses VIP tidak terdaftar.' });
-      return;
-    }
-    if (record.frozen) {
-      res.status(403).json({ error: 'Kode akses ini sedang dibekukan oleh Admin.' });
-      return;
-    }
-    if (record.expiresAt !== null && Date.now() > record.expiresAt) {
-      res.status(403).json({ error: 'Masa aktif kode VIP telah habis.' });
-      return;
-    }
-    if (record.deviceId && record.deviceId !== deviceId) {
-      res.status(403).json({
-        error: `Kode sudah terkunci di perangkat lain (${record.deviceId}). Hubungi Admin untuk reset perangkat.`,
-      });
-      return;
-    }
-
-    const now = Date.now();
-    if (!record.deviceId) {
-      record.deviceId = deviceId;
-      record.boundAt = now;
-    }
-    record.lastUsedAt = now;
-    saveVipStore(vipCodesStore);
-
-    const tokenExp = record.expiresAt ?? now + 30 * 24 * 60 * 60 * 1000;
-    const token = signToken({
-      role: 'vip',
-      sub: record.code,
-      deviceId,
-      exp: tokenExp,
-    });
-
-    res.json({
-      valid: true,
-      token,
-      access: {
-        code: record.code,
-        label: record.label,
-        durationType: record.durationType,
-        expiresAt: record.expiresAt,
-        deviceId: record.deviceId,
-      },
-    });
-  });
-
-  app.get('/api/vip/session', (req, res) => {
-    const token = extractBearerToken(req);
-    const deviceId =
-      typeof req.query.deviceId === 'string' ? req.query.deviceId.trim() : '';
-    const payload = verifyToken(token);
-    if (!payload || payload.role !== 'vip') {
-      res.status(401).json({ valid: false, error: 'Sesi tidak valid.' });
-      return;
-    }
-    const record = vipCodesStore.find((r) => r.code === payload.sub);
-    if (!record || record.frozen) {
-      res.status(403).json({ valid: false, error: 'Akses dicabut atau dibekukan.' });
-      return;
-    }
-    if (record.expiresAt !== null && Date.now() > record.expiresAt) {
-      res.status(403).json({ valid: false, error: 'Masa aktif kode VIP habis.' });
-      return;
-    }
-    if (record.deviceId && (deviceId || payload.deviceId) !== record.deviceId) {
-      res.status(403).json({ valid: false, error: 'Perangkat tidak cocok.' });
-      return;
-    }
-    res.json({
-      valid: true,
-      access: {
-        code: record.code,
-        label: record.label,
-        durationType: record.durationType,
-        expiresAt: record.expiresAt,
-        deviceId: record.deviceId,
-      },
-    });
-  });
-
-  // --------------------------------------------------------------------------
-  // SECRET OWNER COMMAND CENTER ENDPOINTS (SINGLE-DEVICE LOCKED)
-  // --------------------------------------------------------------------------
-  app.get('/api/system/config', (_req, res) => {
-    res.json({
-      bojalMaxMinute: systemSettingsState.bojalMaxMinute,
-      bojalHtMaxMinute: systemSettingsState.bojalHtMaxMinute,
-    });
-  });
-
-  app.post('/api/vip/admin/login', (req, res) => {
-    const pin = typeof req.body?.pin === 'string' ? req.body.pin : '';
-    const deviceId =
-      typeof req.body?.deviceId === 'string'
-        ? req.body.deviceId.trim()
-        : typeof req.headers['x-device-id'] === 'string'
-          ? req.headers['x-device-id'].trim()
-          : '';
-
-    if (!verifyAdminPin(pin)) {
-      appendSystemLog('WARN', 'OWNER_LOGIN', `Master PIN salah dari perangkat ${deviceId || 'unknown'}`);
-      res.status(401).json({ error: 'Master PIN Admin salah.' });
-      return;
-    }
-
-    if (!deviceId || deviceId.length < 6 || deviceId.length > 64) {
-      res.status(400).json({ error: 'Device ID perangkat tidak valid.' });
-      return;
-    }
-
-    if (!ownerLockState.ownerDeviceId) {
-      ownerLockState = { ownerDeviceId: deviceId, lockedAt: Date.now() };
-      saveJsonFile(OWNER_LOCK_PATH, ownerLockState);
-      appendSystemLog('INFO', 'OWNER_LOCK', `Perangkat Owner dikunci otomatis ke ${deviceId}`);
-    } else if (ownerLockState.ownerDeviceId !== deviceId) {
-      appendSystemLog(
-        'WARN',
-        'OWNER_LOCK',
-        `Akses Owner Command Center DITOLAK untuk perangkat lain: ${deviceId}`
-      );
-      res.status(403).json({
-        error: `Akses ditolak! Owner Command Center dikunci khusus pada 1 perangkat pertama (${ownerLockState.ownerDeviceId}).`,
-      });
-      return;
-    }
-
-    const token = signToken({
-      role: 'admin',
-      sub: 'admin',
-      deviceId,
-      exp: Date.now() + 6 * 60 * 60 * 1000,
-    });
-
-    appendSystemLog('INFO', 'OWNER_LOGIN', `Owner masuk dari perangkat ${deviceId}`);
-    res.json({
-      ok: true,
-      token,
-      ownerLock: {
-        locked: Boolean(ownerLockState.ownerDeviceId),
-        ownerDeviceId: ownerLockState.ownerDeviceId,
-        lockedAt: ownerLockState.lockedAt,
-        currentDeviceId: deviceId,
-        isCurrentDeviceOwner: ownerLockState.ownerDeviceId === deviceId,
-      },
-    });
-  });
-
-  app.get('/api/vip/admin/owner-lock', requireAdminAuth, (req, res) => {
-    const currentDeviceId =
-      typeof req.headers['x-device-id'] === 'string' ? req.headers['x-device-id'].trim() : '';
-    res.json({
-      locked: Boolean(ownerLockState.ownerDeviceId),
-      ownerDeviceId: ownerLockState.ownerDeviceId,
-      lockedAt: ownerLockState.lockedAt,
-      currentDeviceId,
-      isCurrentDeviceOwner:
-        !ownerLockState.ownerDeviceId || ownerLockState.ownerDeviceId === currentDeviceId,
-    });
-  });
-
-  app.post('/api/vip/admin/reset-owner-device', requireAdminAuth, (_req, res) => {
-    const oldDev = ownerLockState.ownerDeviceId;
-    ownerLockState = { ownerDeviceId: null, lockedAt: null };
-    saveJsonFile(OWNER_LOCK_PATH, ownerLockState);
-    appendSystemLog('WARN', 'OWNER_LOCK', `Kunci perangkat Owner (${oldDev ?? '-'}) direset oleh Owner`);
-    res.json({ ok: true });
-  });
-
-  app.post('/api/vip/admin/change-pin', requireAdminAuth, (req, res) => {
-    const currentPin = typeof req.body?.currentPin === 'string' ? req.body.currentPin.trim() : '';
-    const newPin = typeof req.body?.newPin === 'string' ? req.body.newPin.trim() : '';
-    if (!verifyAdminPin(currentPin)) {
-      res.status(401).json({ error: 'PIN Admin saat ini tidak cocok.' });
-      return;
-    }
-    if (newPin.length < 4 || newPin.length > 32) {
-      res.status(400).json({ error: 'PIN baru harus 4–32 karakter.' });
-      return;
-    }
-    savePersistedAdminPinHash(newPin);
-    appendSystemLog('INFO', 'SECURITY', 'Master PIN Admin diperbarui oleh Owner');
-    res.json({ ok: true });
-  });
-
-  app.get('/api/vip/admin/codes', requireAdminAuth, (_req, res) => {
-    const sorted = [...vipCodesStore].sort((a, b) => b.createdAt - a.createdAt);
-    res.json({ codes: sorted });
-  });
-
-  app.post('/api/vip/admin/codes', requireAdminAuth, (req, res) => {
-    const rawManualCode =
-      typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
-    const code = rawManualCode || generateRandomVipCode();
-    const label = typeof req.body?.label === 'string' ? req.body.label.trim() : 'Member VIP';
-    const durationType = (req.body?.durationType as VipDurationType) || '7D';
-
-    if (vipCodesStore.some((c) => c.code.toUpperCase() === code)) {
-      res.status(409).json({ error: `Kode "${code}" sudah ada.` });
-      return;
-    }
-
-    const now = Date.now();
-    const expiresAt = computeExpiration(
-      durationType,
-      req.body?.customDays,
-      req.body?.customHours,
-      req.body?.customExpiresAt,
-      now
-    );
-
-    const record: VipCodeRecord = {
-      code,
-      label: label || 'Member VIP',
-      durationType,
-      createdAt: now,
-      expiresAt,
-      deviceId: null,
-      boundAt: null,
-      lastUsedAt: null,
-      frozen: false,
-    };
-
-    vipCodesStore.push(record);
-    saveVipStore(vipCodesStore);
-    appendSystemLog('INFO', 'VIP_USER', `Kode baru dibuat: ${code} (${durationType}) untuk ${record.label}`);
-    res.status(201).json({ record });
-  });
-
-  app.patch('/api/vip/admin/codes/:code', requireAdminAuth, (req, res) => {
-    const targetCode = req.params.code.trim().toUpperCase();
-    const record = vipCodesStore.find((c) => c.code.toUpperCase() === targetCode);
-    if (!record) {
-      res.status(404).json({ error: 'Kode tidak ditemukan.' });
-      return;
-    }
-
-    if (typeof req.body?.frozen === 'boolean') {
-      record.frozen = req.body.frozen;
-    }
-    if (req.body?.resetDevice === true) {
-      record.deviceId = null;
-      record.boundAt = null;
-    }
-    if (typeof req.body?.label === 'string') {
-      record.label = req.body.label.trim() || record.label;
-    }
-    if (req.body?.extendDurationType) {
-      const extType = req.body.extendDurationType as VipDurationType;
-      if (extType === 'PERMANEN') {
-        record.durationType = 'PERMANEN';
-        record.expiresAt = null;
-      } else {
-        const base =
-          record.expiresAt && record.expiresAt > Date.now() ? record.expiresAt : Date.now();
-        record.durationType = extType;
-        record.expiresAt = computeExpiration(
-          extType,
-          req.body?.customDays,
-          req.body?.customHours,
-          req.body?.customExpiresAt,
-          base
-        );
-      }
-    }
-
-    saveVipStore(vipCodesStore);
-    appendSystemLog('INFO', 'VIP_USER', `Update akses kode ${record.code}`);
-    res.json({ record });
-  });
-
-  app.delete('/api/vip/admin/codes/:code', requireAdminAuth, (req, res) => {
-    const targetCode = req.params.code.trim().toUpperCase();
-    const idx = vipCodesStore.findIndex((c) => c.code.toUpperCase() === targetCode);
-    if (idx === -1) {
-      res.status(404).json({ error: 'Kode tidak ditemukan.' });
-      return;
-    }
-    vipCodesStore.splice(idx, 1);
-    saveVipStore(vipCodesStore);
-    appendSystemLog('WARN', 'VIP_USER', `Kode VIP ${targetCode} dicabut & dihapus`);
-    res.json({ ok: true });
-  });
-
-  // --- API-Football Key Pool Management ---
-  app.get('/api/vip/admin/apif-keys', requireAdminAuth, (_req, res) => {
-    res.json(getApiKeyPoolSnapshot());
-  });
-
-  app.post('/api/vip/admin/apif-keys', requireAdminAuth, (req, res) => {
-    const rawKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
-    if (!/^[a-zA-Z0-9_-]{16,80}$/.test(rawKey)) {
-      res.status(400).json({ error: 'Format API-Football Key tidak valid (16–80 karakter alfanumerik).' });
-      return;
-    }
-    ensureApifQuotaFreshDay();
-    if (apifQuotaState.slots.some((s) => s.key === rawKey)) {
-      res.status(409).json({ error: 'API Key tersebut sudah terdaftar di pool.' });
-      return;
-    }
-    apifQuotaState.slots.push({
-      key: rawKey,
-      used: 0,
-      exhausted: false,
-      lastError: null,
-    });
-    saveJsonFile(APIF_KEYS_PATH, {
-      keys: apifQuotaState.slots.map((s) => s.key),
-      updatedAt: Date.now(),
-    });
-    appendSystemLog('INFO', 'API_KEY_POOL', `API Key baru ditambahkan (${rawKey.slice(0, 6)}...${rawKey.slice(-4)})`);
-    res.status(201).json(getApiKeyPoolSnapshot());
-  });
-
-  app.delete('/api/vip/admin/apif-keys/:index', requireAdminAuth, (req, res) => {
-    const oneBased = Number(req.params.index);
-    ensureApifQuotaFreshDay();
-    if (!Number.isInteger(oneBased) || oneBased < 1 || oneBased > apifQuotaState.slots.length) {
-      res.status(404).json({ error: 'Slot API Key tidak ditemukan.' });
-      return;
-    }
-    if (apifQuotaState.slots.length <= 1) {
-      res.status(400).json({ error: 'Minimal harus tersisa 1 API Key aktif di dalam pool.' });
-      return;
-    }
-    const [removed] = apifQuotaState.slots.splice(oneBased - 1, 1);
-    apifQuotaState.cursor = apifQuotaState.cursor % apifQuotaState.slots.length;
-    saveJsonFile(APIF_KEYS_PATH, {
-      keys: apifQuotaState.slots.map((s) => s.key),
-      updatedAt: Date.now(),
-    });
-    appendSystemLog('WARN', 'API_KEY_POOL', `API Key #${oneBased} (${removed.key.slice(0, 6)}...${removed.key.slice(-4)}) dihapus`);
-    res.json(getApiKeyPoolSnapshot());
-  });
-
-  app.post('/api/vip/admin/apif-keys/prune-blocked', requireAdminAuth, async (_req, res) => {
-    ensureApifQuotaFreshDay();
-    const kept: ApifKeySlot[] = [];
-    const removedMasks: string[] = [];
-
-    for (const slot of apifQuotaState.slots) {
-      let isBlocked = false;
-      try {
-        const resp = await fetch(`${API_FOOTBALL_BASE}/status`, {
-          method: 'GET',
-          signal: AbortSignal.timeout(4500),
-          headers: { 'x-apisports-key': slot.key },
-        });
-        const json = (await resp.json()) as {
-          errors?: Record<string, string> | string[];
-          response?: { requests?: { current?: number; limit_day?: number } };
-        };
-        const errText = Array.isArray(json?.errors)
-          ? json.errors.join(' ')
-          : json?.errors && typeof json.errors === 'object'
-            ? Object.values(json.errors).join(' ')
-            : '';
-        const lower = errText.toLowerCase();
-        if (
-          lower.includes('suspend') ||
-          lower.includes('access') ||
-          lower.includes('token') ||
-          lower.includes('missing')
-        ) {
-          isBlocked = true;
-        } else if (typeof json?.response?.requests?.current === 'number') {
-          slot.used = json.response.requests.current;
-          slot.exhausted = slot.used >= (json.response.requests.limit_day ?? 100);
-          slot.lastError = null;
-        }
-      } catch {
-        // Keep if network timeout
-      }
-
-      if (isBlocked) {
-        removedMasks.push(`${slot.key.slice(0, 6)}...${slot.key.slice(-4)}`);
-      } else {
-        kept.push(slot);
-      }
-    }
-
-    if (kept.length === 0 && apifQuotaState.slots.length > 0) {
-      res.status(400).json({
-        error: 'Semua API key terblokir/suspended. Tambahkan minimal 1 key aktif baru terlebih dahulu.',
-      });
-      return;
-    }
-
-    if (removedMasks.length > 0) {
-      apifQuotaState.slots = kept;
-      apifQuotaState.cursor = 0;
-      saveJsonFile(APIF_KEYS_PATH, {
-        keys: apifQuotaState.slots.map((s) => s.key),
-        updatedAt: Date.now(),
-      });
-      appendSystemLog(
-        'WARN',
-        'API_KEY_POOL',
-        `${removedMasks.length} API Key terblokir dihapus (${removedMasks.join(', ')})`
-      );
-    }
-
-    res.json({
-      removedCount: removedMasks.length,
-      pool: getApiKeyPoolSnapshot(),
-    });
-  });
-
-  // --- 5-Layer Health & Cache Monitor ---
-  function getCacheStatsSnapshot() {
-    return {
-      scheduleEntries: SCHEDULE_CACHE.size,
-      liveEntries: LIVE_CACHE.size,
-      summaryEntries: SUMMARY_CACHE.size,
-      standingsEntries: STANDINGS_CACHE.size + OPENLIGA_TABLE_CACHE.size,
-      openFootballEntries: OPENFOOTBALL_CACHE.size,
-    };
-  }
-
-  app.get('/api/vip/admin/health', requireAdminAuth, (_req, res) => {
-    res.json({
-      layers: Array.from(DATA_LAYER_HEALTH.values()),
-      cache: getCacheStatsSnapshot(),
-    });
-  });
-
-  app.post('/api/vip/admin/health/test', requireAdminAuth, async (_req, res) => {
-    const todayYmd = new Date().toISOString().slice(0, 10);
-    const activeSlot = apifQuotaState.slots.find((s) => !s.exhausted && s.used < 100) ?? apifQuotaState.slots[0];
-
-    const probeUrl = async (
-      id: DataLayerHealthState['id'],
-      name: string,
-      url: string,
-      headers: Record<string, string> = {}
-    ): Promise<DataLayerHealthState> => {
-      const t0 = Date.now();
-      try {
-        const resp = await fetch(url, {
-          method: 'GET',
-          signal: AbortSignal.timeout(5500),
-          headers: { 'User-Agent': 'VIP-GHRESYA/2.0', ...headers },
-        });
-        const lat = Date.now() - t0;
-        if (!resp.ok) {
-          return {
-            id,
-            name,
-            status: 'ERROR',
-            latencyMs: lat,
-            detail: `HTTP ${resp.status}`,
-            checkedAt: Date.now(),
-          };
-        }
-        return {
-          id,
-          name,
-          status: 'OK',
-          latencyMs: lat,
-          detail: `Terhubung (${lat} ms)`,
-          checkedAt: Date.now(),
-        };
-      } catch (e) {
-        return {
-          id,
-          name,
-          status: 'ERROR',
-          latencyMs: null,
-          detail: e instanceof Error ? e.message.slice(0, 60) : 'Timeout',
-          checkedAt: Date.now(),
-        };
-      }
-    };
-
-    const results = await Promise.all([
-      activeSlot
-        ? probeUrl(
-            'api_football',
-            'Lapis 1 · API-Football (8-Key Pool)',
-            `${API_FOOTBALL_BASE}/status`,
-            { 'x-apisports-key': activeSlot.key }
-          )
-        : Promise.resolve<DataLayerHealthState>({
-            id: 'api_football',
-            name: 'Lapis 1 · API-Football (8-Key Pool)',
-            status: 'ERROR',
-            latencyMs: null,
-            detail: 'Tidak ada key terdaftar',
-            checkedAt: Date.now(),
-          }),
-      probeUrl(
-        'espn',
-        'Lapis 2 · ESPN Public Scoreboard',
-        `${ESPN_SOCCER_BASE}/eng.1/scoreboard`
-      ),
-      probeUrl(
-        'thesportsdb',
-        'Lapis 3 · TheSportsDB',
-        `${SPORTSDB_BASE}/eventsday.php?d=${todayYmd}&s=Soccer`
-      ),
-      probeUrl(
-        'openfootball',
-        'Lapis 4 · OpenFootball JSON CDN',
-        `${OPENFOOTBALL_CDN_BASE}/2026-27/en.1.json`
-      ),
-      probeUrl(
-        'openligadb',
-        'Lapis 5 · OpenLigaDB Public',
-        `${OPENLIGADB_BASE}/getmatchdata/bl1`
-      ),
-    ]);
-
-    for (const r of results) DATA_LAYER_HEALTH.set(r.id, r);
-    appendSystemLog('INFO', 'HEALTH_TEST', 'Uji koneksi 5-lapis selesai dijalankan Owner');
-    res.json({
-      layers: results,
-      cache: getCacheStatsSnapshot(),
-    });
-  });
-
-  app.post('/api/vip/admin/cache/clear', requireAdminAuth, (_req, res) => {
-    const cleared =
-      SCHEDULE_CACHE.size +
-      LIVE_CACHE.size +
-      SUMMARY_CACHE.size +
-      SCOREBOARD_DAY_CACHE.size +
-      STANDINGS_CACHE.size +
-      OPENFOOTBALL_CACHE.size +
-      OPENLIGA_MATCH_CACHE.size +
-      OPENLIGA_TABLE_CACHE.size +
-      APIF_DATE_CACHE.size +
-      APIF_DATE_WIB_CACHE.size +
-      APIF_DETAIL_CACHE.size +
-      SDB_DAY_CACHE.size;
-
-    SCHEDULE_CACHE.clear();
-    LIVE_CACHE.clear();
-    SUMMARY_CACHE.clear();
-    SCOREBOARD_DAY_CACHE.clear();
-    STANDINGS_CACHE.clear();
-    OPENFOOTBALL_CACHE.clear();
-    OPENLIGA_MATCH_CACHE.clear();
-    OPENLIGA_TABLE_CACHE.clear();
-    APIF_DATE_CACHE.clear();
-    APIF_DATE_WIB_CACHE.clear();
-    APIF_DETAIL_CACHE.clear();
-    SDB_DAY_CACHE.clear();
-
-    appendSystemLog('INFO', 'CACHE', `Owner membersihkan ${cleared} entri cache jadwal/klasemen`);
-    res.json({ ok: true, cleared });
-  });
-
-  // --- System Settings & Logs ---
-  app.get('/api/vip/admin/settings', requireAdminAuth, (_req, res) => {
-    res.json({ settings: systemSettingsState });
-  });
-
-  app.patch('/api/vip/admin/settings', requireAdminAuth, (req, res) => {
-    const nextMax = Number(req.body?.bojalMaxMinute);
-    const nextHt = Number(req.body?.bojalHtMaxMinute);
-
-    if (Number.isFinite(nextMax)) {
-      if (nextMax < 45 || nextMax > 95) {
-        res.status(400).json({ error: "Batas menit FT BOJAL harus antara 45' – 95'." });
-        return;
-      }
-      systemSettingsState.bojalMaxMinute = Math.round(nextMax);
-    }
-
-    if (Number.isFinite(nextHt)) {
-      if (nextHt < 15 || nextHt > 45) {
-        res.status(400).json({ error: "Batas menit HT BOJAL harus antara 15' – 45'." });
-        return;
-      }
-      systemSettingsState.bojalHtMaxMinute = Math.round(nextHt);
-    }
-
-    saveJsonFile(SYSTEM_SETTINGS_PATH, systemSettingsState);
-    appendSystemLog(
-      'INFO',
-      'SETTINGS',
-      `Pengaturan BOJAL diperbarui (FT Max ${systemSettingsState.bojalMaxMinute}', HT Max ${systemSettingsState.bojalHtMaxMinute}')`
-    );
-    res.json({ settings: systemSettingsState });
-  });
-
-  app.get('/api/vip/admin/logs', requireAdminAuth, (_req, res) => {
-    res.json({ logs: systemLogsStore });
-  });
-
-  app.delete('/api/vip/admin/logs', requireAdminAuth, (_req, res) => {
-    systemLogsStore = [];
-    saveJsonFile(SYSTEM_LOGS_PATH, systemLogsStore);
-    res.json({ ok: true });
-  });
-
-  // --------------------------------------------------------------------------
-  // JADWAL LENGKAP 5-LAPIS (ESPN + API-FOOTBALL + THESPORTSDB + OPENLIGADB, MUTLAK WIB)
   // --------------------------------------------------------------------------
   app.get('/api/espn/schedule', async (req, res) => {
     const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
@@ -4358,51 +3801,4 @@ async function startServer() {
       res.status(502).json({ error: message });
     }
   });
-
-  if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: 'spa',
-    });
-    app.get('/@vite/client', async (_req, res, next) => {
-      try {
-        const result = await vite.transformRequest('/@vite/client');
-        if (!result) {
-          next();
-          return;
-        }
-        const patched = result.code.replace(
-          /let wsTransport = createWebSocketModuleRunnerTransport\([\s\S]*?\}\);/,
-          'let wsTransport = { connect: async () => {}, disconnect: async () => {}, send: () => {} };'
-        );
-        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-cache');
-        res.send(patched);
-      } catch (err) {
-        next(err);
-      }
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
-      const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
-      } else {
-        res.status(404).send('Build output tidak ditemukan.');
-      }
-  if (!process.env.VERCEL) {
-    app.listen(PORT, '0.0.0.0', () => {
-      console.log(`VIP GHRESYA server running on http://0.0.0.0:${PORT}`);
-    });
-  }
-  return app;
 }
-
-await initBlobPersistence();
-const app = await startServer();
-export default app;
-          
