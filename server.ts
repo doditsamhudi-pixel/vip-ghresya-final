@@ -3228,7 +3228,31 @@ export function registerMatchRoutes(app: express.Express): void {
       // ----------------------------------------------------------------------
       // LINEUPS + PELATIH + FOTO PEMAIN + POSISI AKURAT
       // ----------------------------------------------------------------------
-      const parseRoster = (side: 'home' | 'away') => {
+            const resolveSdbPlayerPhoto = async (playerName: string, teamName: string): Promise<string | null> => {
+        const cleanName = playerName.trim();
+        if (!cleanName || cleanName.length < 3) return null;
+        try {
+          const url = `${SPORTSDB_BASE}/searchplayers.php?p=${encodeURIComponent(cleanName)}`;
+          const data = await fetchJsonWithTimeout<{
+            player?: {
+              strPlayer?: string;
+              strTeam?: string;
+              strSport?: string;
+              strCutout?: string | null;
+              strThumb?: string | null;
+            }[] | null;
+          }>(url, 3200);
+          const list = (data?.player ?? []).filter((p) => (p.strSport ?? 'Soccer').toLowerCase() === 'soccer');
+          if (list.length === 0) return null;
+          const exactTeam = list.find((p) => namesLikelyMatch(p.strTeam ?? '', teamName));
+          const picked = exactTeam ?? list[0];
+          return picked.strCutout || picked.strThumb || null;
+        } catch {
+          return null;
+        }
+      };
+
+      const parseRoster = async (side: 'home' | 'away') => {
         const entry = typed.rosters?.find((r) => r.homeAway === side);
         const sideTeamName = side === 'home' ? resolvedHomeTeamName : resolvedAwayTeamName;
         const apifLineup = apifLineupsResp?.find((l) =>
@@ -3269,11 +3293,10 @@ export function registerMatchRoutes(app: express.Express): void {
 
         const lookupPhoto = (
           headshotHref: string | undefined,
-          athleteId: string | undefined,
           pName: string,
           apifPlayerId?: number
         ): string | null => {
-          if (headshotHref) return headshotHref;
+          if (headshotHref && headshotHref.startsWith('http')) return headshotHref;
           const lower = pName.toLowerCase().trim();
           const norm = normalizeTeamName(lower);
           if (sdb?.playerPhotos.has(lower)) return sdb.playerPhotos.get(lower)!;
@@ -3281,12 +3304,21 @@ export function registerMatchRoutes(app: express.Express): void {
           const last = lower.split(/\s+/).pop() ?? '';
           if (last && sdb?.playerPhotos.has(last)) return sdb.playerPhotos.get(last)!;
           if (apifPlayerId) {
-            return `https://media.api-sports.io/football/players/${apifPlayerId}.png`;
-          }
-          if (athleteId) {
-            return `https://a.espncdn.com/i/headshots/soccer/players/full/${athleteId}.png`;
+            return `https://api-sports.io{apifPlayerId}.png`;
           }
           return null;
+        };
+
+        const enrichMissingStarterPhotos = async <T extends { name: string; photo: string | null }>(
+          players: T[]
+        ): Promise<T[]> => {
+          return Promise.all(
+            players.map(async (pl) => {
+              if (pl.photo) return pl;
+              const found = await resolveSdbPlayerPhoto(pl.name, sideTeamName);
+              return found ? { ...pl, photo: found } : pl;
+            })
+          );
         };
 
         if (entry && entry.roster && entry.roster.length > 0) {
@@ -3313,7 +3345,7 @@ export function registerMatchRoutes(app: express.Express): void {
               name: shortName,
               number: p.jersey && !Number.isNaN(Number(p.jersey)) ? Number(p.jersey) : null,
               pos,
-              photo: lookupPhoto(p.athlete?.headshot?.href, p.athlete?.id, fullName, apifMeta?.apifId),
+              photo: lookupPhoto(p.athlete?.headshot?.href, fullName, apifMeta?.apifId),
               flag: p.athlete?.flag?.href ?? null,
               grid: apifMeta?.grid ?? null,
               formationPlace: fpNum && !Number.isNaN(fpNum) ? fpNum : null,
@@ -3328,14 +3360,18 @@ export function registerMatchRoutes(app: express.Express): void {
             };
           };
 
-          const starters = entry.roster.filter((p) => p.starter).map(mapPlayer);
+          const rawStarters = entry.roster.filter((p) => p.starter).map(mapPlayer);
+          const baseStarters =
+            rawStarters.length > 0 ? rawStarters : entry.roster.slice(0, 11).map(mapPlayer);
+          const enrichedStarters = await enrichMissingStarterPhotos(baseStarters);
           const subs = entry.roster.filter((p) => !p.starter).slice(0, 12).map(mapPlayer);
+
           return {
-            isOfficial: starters.length >= 7,
+            isOfficial: rawStarters.length >= 7,
             formation: resolvedFormation,
             coachName: resolvedCoach,
             teamColor,
-            starters: starters.length > 0 ? starters : entry.roster.slice(0, 11).map(mapPlayer),
+            starters: enrichedStarters,
             substitutes: subs,
           };
         }
@@ -3353,7 +3389,7 @@ export function registerMatchRoutes(app: express.Express): void {
               name: pName,
               number: item.player?.number ?? null,
               pos: mapPosition(item.player?.pos, null),
-              photo: lookupPhoto(undefined, undefined, pName, item.player?.id),
+              photo: lookupPhoto(undefined, pName, item.player?.id),
               flag: null,
               grid: item.player?.grid ?? null,
               formationPlace: idx + 1,
@@ -3368,14 +3404,163 @@ export function registerMatchRoutes(app: express.Express): void {
             };
           };
 
+          const enrichedApifStarters = await enrichMissingStarterPhotos(
+            (apifLineup.startXI ?? []).map(mapApifPlayer)
+          );
+
           return {
             isOfficial: true,
             formation: resolvedFormation,
             coachName: resolvedCoach,
             teamColor,
-            starters: (apifLineup.startXI ?? []).map(mapApifPlayer),
+            starters: enrichedApifStarters,
             substitutes: (apifLineup.substitutes ?? []).slice(0, 12).map(mapApifPlayer),
           };
+        }
+
+        // Fallback 3: Prediksi Lineup Otomatis dari ESPN Team Roster (Gratis, H-1/H-2 seperti Flashscore)
+        const sideTeamId = side === 'home' ? resolvedHomeTeamId : resolvedAwayTeamId;
+        if (sideTeamId && resolvedSlug && resolvedSlug !== 'all') {
+          const teamRosterJson = await fetchJsonWithTimeout<{
+            athletes?: {
+              id?: string;
+              displayName?: string;
+              shortName?: string;
+              jersey?: string;
+              position?: { abbreviation?: string; name?: string; displayName?: string };
+              headshot?: { href?: string };
+              flag?: { href?: string };
+              injuries?: { status?: string; type?: { description?: string }; shortComment?: string }[];
+            }[];
+            coach?: { displayName?: string; firstName?: string; lastName?: string }[];
+          }>(`${ESPN_SOCCER_V2_BASE}/${resolvedSlug}/teams/${sideTeamId}/roster`, 4500);
+
+          const rosterCoach =
+            teamRosterJson?.coach?.[0]?.displayName ||
+            [teamRosterJson?.coach?.[0]?.firstName, teamRosterJson?.coach?.[0]?.lastName]
+              .filter(Boolean)
+              .join(' ') ||
+            null;
+
+          const activeAthletes = teamRosterJson?.athletes ?? [];
+          if (activeAthletes.length > 0) {
+            const injuredLowerSet = new Set<string>();
+            for (const tb of typed.injuries ?? []) {
+              for (const inj of tb.injuries ?? []) {
+                if (inj.athlete?.displayName) injuredLowerSet.add(inj.athlete.displayName.toLowerCase());
+              }
+            }
+
+            const available: {
+              id: string;
+              name: string;
+              number: number | null;
+              pos: 'GK' | 'DF' | 'MF' | 'FW';
+              photo: string | null;
+              flag: string | null;
+              grid: string | null;
+              formationPlace: number | null;
+              isCaptain: boolean;
+              goals: number;
+              assists: number;
+              yellowCards: number;
+              redCards: number;
+              subbedOut: boolean;
+              subbedIn: boolean;
+              rating: number | null;
+            }[] = [];
+
+            for (let i = 0; i < activeAthletes.length; i++) {
+              const ath = activeAthletes[i];
+              const fullName = ath.displayName || ath.shortName || 'Pemain';
+              const lower = fullName.toLowerCase();
+              const pos = mapPosition(
+                `${ath.position?.abbreviation ?? ''} ${ath.position?.name ?? ''}`,
+                null
+              );
+
+              const athInj = ath.injuries?.[0];
+              if (athInj && (athInj.status || athInj.type?.description)) {
+                injuredLowerSet.add(lower);
+                if (!typed.injuries) typed.injuries = [];
+                typed.injuries.push({
+                  team: { id: sideTeamId, displayName: sideTeamName },
+                  status: athInj.status ?? 'Absen',
+                  shortComment: athInj.shortComment ?? athInj.type?.description ?? 'Cedera',
+                  type: { description: athInj.type?.description ?? athInj.status ?? 'Cedera' },
+                  athlete: {
+                    displayName: fullName,
+                    position: { abbreviation: pos },
+                  },
+                });
+                continue;
+              }
+
+              if (injuredLowerSet.has(lower)) continue;
+
+              available.push({
+                id: ath.id || `${side}_pred_${i}`,
+                name: ath.shortName || fullName,
+                number: ath.jersey && !Number.isNaN(Number(ath.jersey)) ? Number(ath.jersey) : null,
+                pos,
+                photo: lookupPhoto(ath.headshot?.href, fullName),
+                flag: ath.flag?.href ?? null,
+                grid: null,
+                formationPlace: null,
+                isCaptain: false,
+                goals: 0,
+                assists: 0,
+                yellowCards: 0,
+                redCards: 0,
+                subbedOut: false,
+                subbedIn: false,
+                rating: null,
+              });
+            }
+
+            const pickedIds = new Set<string>();
+            const pickByPos = (targetPos: 'GK' | 'DF' | 'MF' | 'FW', count: number) => {
+              const chosen = available
+                .filter((p) => p.pos === targetPos && !pickedIds.has(p.id))
+                .slice(0, count);
+              chosen.forEach((p) => pickedIds.add(p.id));
+              return chosen;
+            };
+
+            const predStarters = [
+              ...pickByPos('GK', 1),
+              ...pickByPos('DF', 4),
+              ...pickByPos('MF', 3),
+              ...pickByPos('FW', 3),
+            ];
+
+            if (predStarters.length < 11) {
+              for (const p of available) {
+                if (predStarters.length >= 11) break;
+                if (!pickedIds.has(p.id)) {
+                  pickedIds.add(p.id);
+                  predStarters.push(p);
+                }
+              }
+            }
+
+            const enrichedPredStarters = await enrichMissingStarterPhotos(
+              predStarters.map((p, idx) => ({
+                ...p,
+                formationPlace: idx + 1,
+              }))
+            );
+            const predSubs = available.filter((p) => !pickedIds.has(p.id)).slice(0, 9);
+
+            return {
+              isOfficial: false,
+              formation: resolvedFormation || '4-3-3',
+              coachName: resolvedCoach || rosterCoach,
+              teamColor,
+              starters: enrichedPredStarters,
+              substitutes: predSubs,
+            };
+          }
         }
 
         return {
@@ -3388,8 +3573,10 @@ export function registerMatchRoutes(app: express.Express): void {
         };
       };
 
-      const homeLineup = parseRoster('home');
-      const awayLineup = parseRoster('away');
+      const [homeLineup, awayLineup] = await Promise.all([
+        parseRoster('home'),
+        parseRoster('away'),
+      ]);
 
       // Injuries (ESPN + API-Football)
       const injuryMap = new Map<
