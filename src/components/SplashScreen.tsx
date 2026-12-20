@@ -10,28 +10,43 @@ interface SplashScreenProps {
 
 export function SplashScreen({ onComplete }: SplashScreenProps) {
   const [progress, setProgress] = useState(0);
+  const [audioActive, setAudioActive] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+  const finishedRef = useRef(false);
 
   useEffect(() => {
     barcaAnthem.start();
     const start = performance.now();
-    const durationMs = 3600;
+    const durationMs = 3400;
     let raf = 0;
+    let doneTimeout = 0;
 
     const tick = (now: number) => {
+      if (finishedRef.current) return;
       const elapsed = now - start;
       const pct = Math.min(100, Math.round((elapsed / durationMs) * 100));
-      setProgress(pct);
+
+      setProgress((prev) => (pct > prev ? pct : prev));
+
       if (pct < 100) {
         raf = requestAnimationFrame(tick);
       } else {
-        setTimeout(onComplete, 220);
+        finishedRef.current = true;
+        doneTimeout = window.setTimeout(() => {
+          onCompleteRef.current();
+        }, 200);
       }
     };
 
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [onComplete]);
+    return () => {
+      cancelAnimationFrame(raf);
+      if (doneTimeout) window.clearTimeout(doneTimeout);
+    };
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -105,9 +120,15 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
     };
   }, []);
 
+  const handleUnlockAudio = () => {
+    barcaAnthem.start();
+    barcaAnthem.playSfx('click');
+    setAudioActive(true);
+  };
+
   return (
     <div
-      onPointerDown={() => barcaAnthem.start()}
+      onPointerDown={handleUnlockAudio}
       className="fixed inset-0 z-50 w-screen h-dvh overflow-hidden bg-[#05070A] select-none flex flex-col justify-between"
     >
       <img
@@ -122,7 +143,7 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
         className="absolute inset-0 pointer-events-none animate-mist-drift"
         style={{
           background:
-            'radial-gradient(ellipse 65% 32% at 25% 24%, rgba(0,77,152,0.22), transparent 70%), radial-gradient(ellipse 65% 30% at 75% 22%, rgba(165,0,68,0.20), transparent 70%)',
+            'radial-gradient(ellipse 65% 32% at 25% 24%, rgba(0,77,152,0.24), transparent 70%), radial-gradient(ellipse 65% 30% at 75% 22%, rgba(165,0,68,0.22), transparent 70%)',
         }}
       />
 
@@ -162,8 +183,8 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
         </div>
       </div>
 
-      {/* Center Stage: Logo FC Barcelona Dinaikkan + Jarak 4 Klub Rata */}
-      <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-5 text-center">
+      {/* Center Stage: Logo FC Barcelona Dinaikkan + Grid 4 Klub Simetris Presisi */}
+      <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 text-center">
         <div className="relative h-44 w-44 sm:h-52 sm:w-52 -mt-6 mb-4 flex items-center justify-center">
           <div
             aria-hidden="true"
@@ -190,18 +211,28 @@ export function SplashScreen({ onComplete }: SplashScreenProps) {
           Live Radar · Analisis 1xBet · Auto Bill
         </p>
 
-        <div className="mt-7 w-full max-w-sm mx-auto grid grid-cols-4 items-start justify-items-center gap-2 px-1">
+        {/* Grid 4 Kolom Presisi dengan Kartu Badge Seragam */}
+        <div className="mt-7 w-full max-w-[350px] sm:max-w-[400px] mx-auto grid grid-cols-4 gap-2.5">
           {TOP_5_EUROPE_GIANTS.map((club) => (
-            <div key={club.name} className="flex flex-col items-center justify-center gap-1.5 w-full">
-              <div className="h-11 flex items-center justify-center">
+            <div
+              key={club.name}
+              className="flex flex-col items-center justify-between rounded-xl border border-[#1E293B]/80 bg-[#0A0F17]/75 backdrop-blur-sm py-2.5 px-1 shadow-md"
+            >
+              <div className="h-10 w-10 flex items-center justify-center">
                 <ClubCrest name={club.name} logo={club.logo} size="md" />
               </div>
-              <span className="font-mono text-[9px] leading-tight text-[#9CA3AF] uppercase tracking-wider text-center">
+              <span className="mt-1.5 font-mono text-[8.5px] sm:text-[9px] leading-tight text-[#CBD5E1] uppercase tracking-wider text-center line-clamp-1 w-full">
                 {club.name}
               </span>
             </div>
           ))}
         </div>
+
+        {!audioActive && (
+          <p className="mt-4 font-mono text-[10px] text-[#34D399]/80 animate-pulse">
+            Ketuk layar untuk mengaktifkan audio stadion
+          </p>
+        )}
       </div>
 
       {/* Bottom Progress Bar 0% - 100% */}
