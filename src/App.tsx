@@ -74,14 +74,30 @@ export default function App() {
   const historyRef = useRef<BojalDailyRecord[]>(bojalHistory);
   historyRef.current = bojalHistory;
 
+  const handleSplashComplete = useCallback(() => {
+    setSplashDone(true);
+  }, []);
+
   useEffect(() => {
     barcaAnthem.start();
     const unlockAudio = () => barcaAnthem.start();
+    const handleGlobalClickSfx = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const btn = target.closest('button, [role="button"], a');
+      if (btn && !btn.hasAttribute('data-no-sfx')) {
+        barcaAnthem.playSfx('click');
+      }
+    };
+
     window.addEventListener('pointerdown', unlockAudio, { passive: true });
     window.addEventListener('keydown', unlockAudio, { passive: true });
+    document.addEventListener('click', handleGlobalClickSfx, { passive: true });
+
     return () => {
       window.removeEventListener('pointerdown', unlockAudio);
       window.removeEventListener('keydown', unlockAudio);
+      document.removeEventListener('click', handleGlobalClickSfx);
     };
   }, []);
 
@@ -157,7 +173,6 @@ export default function App() {
     }
     return list.sort((a, b) => b.score - a.score);
   }, [liveMatches, bojalConfig]);
-
   const pollLiveAndReconcile = useCallback(
     async (forceFresh = false) => {
       if (!vipAccess) return;
@@ -268,9 +283,21 @@ export default function App() {
       );
     }
   };
+
+  const handleTabChange = useCallback((tab: MainTab) => {
+    barcaAnthem.playSfx('tab');
+    setActiveTab(tab);
+  }, []);
+
+  const handleSelectMatch = useCallback((match: MatchItem | null) => {
+    if (match) barcaAnthem.playSfx('card');
+    setSelectedMatch(match);
+  }, []);
+
   const bgmButton = (
     <button
       type="button"
+      data-no-sfx
       onClick={() => setBgmMuted(barcaAnthem.toggleMute())}
       aria-label={bgmMuted ? 'Nyalakan Lagu Barca' : 'Matikan Lagu Barca'}
       title={bgmMuted ? 'Nyalakan Lagu Barca' : 'Matikan Lagu Barca'}
@@ -287,7 +314,7 @@ export default function App() {
   if (!splashDone) {
     return (
       <>
-        <SplashScreen onComplete={() => setSplashDone(true)} />
+        <SplashScreen onComplete={handleSplashComplete} />
         {bgmButton}
       </>
     );
@@ -308,6 +335,7 @@ export default function App() {
         <VipGateScreen
           initialNotice={gateNotice}
           onUnlocked={(access) => {
+            barcaAnthem.playSfx('success');
             setGateNotice(null);
             setVipAccess(access);
             void requestBrowserNotificationPermission().then((granted) => {
@@ -321,27 +349,28 @@ export default function App() {
       </>
     );
   }
-
   return (
-    <div className="relative w-screen min-h-dvh bg-[#07090C] text-[#F4F5F6] flex flex-col">
-      {/* Lapisan Tema FC Barcelona Halus (Camp Nou + Blaugrana Aura + Siluet Messi #10) */}
+    <div className="relative w-screen min-h-dvh bg-[#06090F] text-[#F4F5F6] flex flex-col overflow-x-hidden">
       <div aria-hidden="true" className="fixed inset-0 pointer-events-none z-0 overflow-hidden">
         <img
           src={stadiumHeroImg}
           alt=""
-          className="w-full h-full object-cover opacity-[0.07] mix-blend-luminosity"
+          className="w-full h-full object-cover opacity-[0.20] mix-blend-screen scale-105"
         />
         <div
           className="absolute inset-0"
           style={{
             background:
-              'radial-gradient(circle at 12% 15%, rgba(0, 77, 152, 0.16), transparent 45%), radial-gradient(circle at 88% 82%, rgba(165, 0, 68, 0.14), transparent 45%)',
+              'linear-gradient(180deg, rgba(6,9,15,0.72) 0%, rgba(6,9,15,0.82) 55%, rgba(6,9,15,0.95) 100%), radial-gradient(circle at 12% 14%, rgba(0, 77, 152, 0.30), transparent 48%), radial-gradient(circle at 88% 82%, rgba(165, 0, 68, 0.26), transparent 48%), radial-gradient(circle at 50% 45%, rgba(16, 185, 129, 0.08), transparent 60%)',
           }}
         />
+        <div className="absolute inset-x-6 top-1/2 -translate-y-1/2 h-px bg-gradient-to-r from-transparent via-[#10B981]/15 to-transparent" />
+        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-44 w-44 rounded-full border border-[#10B981]/12" />
+
         <svg
           viewBox="0 0 220 260"
           fill="none"
-          className="absolute bottom-14 right-2 w-44 h-52 sm:w-56 sm:h-64 opacity-[0.06] text-[#38BDF8]"
+          className="absolute bottom-14 right-1 w-48 h-56 sm:w-64 sm:h-72 opacity-[0.14] text-[#38BDF8] drop-shadow-[0_0_24px_rgba(0,77,152,0.5)]"
         >
           <circle cx="110" cy="44" r="16" fill="currentColor" />
           <path
@@ -352,8 +381,8 @@ export default function App() {
             x="110"
             y="112"
             textAnchor="middle"
-            fill="#07090C"
-            fontSize="18"
+            fill="#06090F"
+            fontSize="19"
             fontWeight="900"
             fontFamily="monospace"
           >
@@ -415,7 +444,7 @@ export default function App() {
       <main className="relative z-10 flex-1 w-full">
         {activeTab === 'jadwal' && (
           <ScheduleView
-            onSelectMatch={setSelectedMatch}
+            onSelectMatch={handleSelectMatch}
             onScheduleLoaded={(ymd, list) => {
               if (ymd === getWibDateString(0)) {
                 setTodayMatches(list);
@@ -436,7 +465,7 @@ export default function App() {
             bojalHtMaxMinute={bojalConfig.bojalHtMaxMinute}
             onEnableNotifications={() => void handleEnableNotifications()}
             onRefresh={() => void pollLiveAndReconcile(true)}
-            onSelectMatch={setSelectedMatch}
+            onSelectMatch={handleSelectMatch}
           />
         )}
 
@@ -445,7 +474,7 @@ export default function App() {
 
       <BottomNav
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleTabChange}
         liveCount={liveMatches.length}
         bojalSignalCount={bojalSignals.length}
       />
